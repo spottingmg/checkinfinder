@@ -1874,9 +1874,7 @@
           "<button type='button' class='btn btn-light btn-sm' data-ex='json'>⬇ JSON</button>" +
           "<button type='button' class='btn btn-light btn-sm' data-ex='text'>Als Text kopieren</button>" +
           (navigator.share ? "<button type='button' class='btn btn-light btn-sm' data-ex='share'>Teilen</button>" : "") +
-        bar.querySelectorAll("[data-ex]").forEach(function (b) {
-          b.addEventListener("click", function () { doExport(b.getAttribute("data-ex"), exportList, res); });
-        });
+     
         el.results.appendChild(bar);
       }
 
