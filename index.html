@@ -1874,7 +1874,6 @@
           "<button type='button' class='btn btn-light btn-sm' data-ex='json'>⬇ JSON</button>" +
           "<button type='button' class='btn btn-light btn-sm' data-ex='text'>Als Text kopieren</button>" +
           (navigator.share ? "<button type='button' class='btn btn-light btn-sm' data-ex='share'>Teilen</button>" : "") +
-          "<button type='button' class='btn btn-light btn-sm' data-ex='map'>🗺 Karte</button>";
         bar.querySelectorAll("[data-ex]").forEach(function (b) {
           b.addEventListener("click", function () { doExport(b.getAttribute("data-ex"), exportList, res); });
         });
@@ -1965,68 +1964,7 @@
       }
     }
 
-    /* ---------------- Karte (Leaflet) ---------------- */
-    var leafletPromise = null;
-    function loadLeaflet() {
-      if (window.L) return Promise.resolve();
-      if (leafletPromise) return leafletPromise;
-      leafletPromise = new Promise(function (resolve, reject) {
-        var css = document.createElement("link");
-        css.rel = "stylesheet"; css.href = "https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css";
-        document.head.appendChild(css);
-        var js = document.createElement("script");
-        js.src = "https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js";
-        js.onload = function () { resolve(); };
-        js.onerror = function () { leafletPromise = null; reject(new Error("Kartenbibliothek konnte nicht geladen werden")); };
-        document.head.appendChild(js);
-      });
-      return leafletPromise;
-    }
-    var currentMap = null;
-    async function showMap(list, after) {
-      var old = document.getElementById("mapBox");
-      if (old) { old.remove(); var on = document.getElementById("mapNote"); if (on) on.remove(); if (currentMap) { currentMap.remove(); currentMap = null; } return; }
-      var box = document.createElement("div");
-      box.id = "mapBox"; box.className = "map-card";
-      box.innerHTML = "<div class='empty'>Lade Karte …</div>";
-      if (after && after.parentNode) after.parentNode.insertBefore(box, after.nextSibling); else el.results.prepend(box);
-      try { await loadLeaflet(); } catch (e) { box.innerHTML = "<div class='empty'>" + escapeHtml(e.message) + "</div>"; return; }
-      box.innerHTML = "";
-      var map = L.map(box, { zoomControl: true });
-      currentMap = map;
-      L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
-        maxZoom: 18, attribution: "&copy; OpenStreetMap-Mitwirkende"
-      }).addTo(map);
-      var bounds = [];
-      list.forEach(function (r) {
-        if (!hasCoord(r.originLat, r.originLon) || !hasCoord(r.destLat, r.destLon)) return;
-        var pts = [[+r.originLat, +r.originLon]];
-        // Wenn der Verlauf schon geladen wurde: über die Zwischenhalte zeichnen
-        var trip = r.tripId && tripCache[r.tripId];
-        if (trip) {
-          var stops = tripStops(trip), seg = segmentBetween(stops, r);
-          for (var i = seg[0] + 1; i < seg[1]; i++) if (hasCoord(stops[i].lat, stops[i].lon)) pts.push([+stops[i].lat, +stops[i].lon]);
-        }
-        pts.push([+r.destLat, +r.destLon]);
-        var cat = CAT_BY_KEY[r.category] || { color: "#6c757d" };
-        var isFirst = firstsOf(r).length > 0;
-        L.polyline(pts, { color: isFirst ? "#eab308" : cat.color, weight: isFirst ? 5 : 3, opacity: 0.85 })
-          .bindPopup("<b>" + escapeHtml(r.lineName) + "</b><br>" + escapeHtml(r.originName) + " → " + escapeHtml(r.destName) +
-            "<br>" + shortDate(r.day) + " " + berlinTime(depTime(r)) + "<br><a href='" + escapeHtml(r.url) + "' data-ext>Auf Träwelling öffnen</a>")
-          .addTo(map);
-        [[r.originLat, r.originLon, r.originName], [r.destLat, r.destLon, r.destName]].forEach(function (p) {
-          L.circleMarker([+p[0], +p[1]], { radius: 4, color: "#fff", weight: 1.5, fillColor: cat.color, fillOpacity: 1 }).bindTooltip(escapeHtml(p[2])).addTo(map);
-        });
-        bounds = bounds.concat(pts);
-      });
-      if (bounds.length) map.fitBounds(bounds, { padding: [20, 20] }); else map.setView([51.2, 6.45], 9);
-      var note = document.createElement("div");
-      note.className = "hint"; note.id = "mapNote"; note.style.margin = "-8px 4px 12px";
-      note.textContent = "Gelb = Erstfahrt. Fahrten ohne geladene Zwischenhalte werden als gerade Linie gezeigt.";
-      box.parentNode.insertBefore(note, box.nextSibling);
-    }
-
-    /* ---------------- Export ---------------- */
+      /* ---------------- Export ---------------- */
     function exportRows(list) {
       return list.slice().sort(function (a, b) { return new Date(depTime(a)) - new Date(depTime(b)); }).map(function (r) {
         return {
