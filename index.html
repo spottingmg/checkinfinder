@@ -226,6 +226,10 @@
     .tags { display: flex; flex-wrap: wrap; gap: 5px; padding: 0 16px 10px 38px; }
     .tag-chip { font-size: 11px; padding: 3px 8px; border-radius: 6px; background: var(--card-2); border: 1px solid var(--border); color: var(--text); cursor: pointer; font-family: inherit; }
     .tag-chip b { color: var(--muted); font-weight: 700; }
+    .tabs { display: flex; gap: 6px; margin-bottom: 14px; }
+    .tab { flex: 1; background: var(--card); border: 1px solid var(--border); color: var(--muted); border-radius: 10px; padding: 10px 8px; font-weight: 800; font-size: 14px; cursor: pointer; font-family: inherit; }
+    .tab.on { background: var(--primary); border-color: var(--primary); color: #fff; }
+    .liked-mark { color: var(--primary); font-weight: 800; }
     .toast { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); background: #212529; color: #fff; padding: 9px 14px; border-radius: 8px; font-size: 13px; display: none; z-index: 20; }
   </style>
 </head>
@@ -238,9 +242,16 @@
   </div>
 
   <div class="container">
+    <div class="tabs">
+      <button type="button" class="tab on" data-tab="tabSearch">🔍 Suchen</button>
+      <button type="button" class="tab" data-tab="tabLike">♥ Auto-Like</button>
+    </div>
+
     <div class="card" id="profileCard" style="display:none;">
       <div class="card-body profile" id="profileBody"></div>
     </div>
+
+    <div id="tabSearch">
 
     <div class="card">
       <div class="card-body">
@@ -436,6 +447,61 @@
         <div class="hint">Die Werkzeuge nutzen den kompletten Verlauf des Benutzers oben (wird beim ersten Mal geladen und dann gespeichert). Die Check-in-Prüfung nutzt den oben gewählten Zeitraum.</div>
       </div>
     </div>
+    </div><!-- /tabSearch -->
+
+    <div id="tabLike" style="display:none;">
+      <div class="card">
+        <div class="card-body">
+          <h2>Check-ins automatisch liken</h2>
+          <div class="hint" style="margin:-6px 0 12px;">Markiert alle Check-ins eines Profils im gewählten Zeitraum mit „Gefällt mir“. Bereits gelikte und nicht likebare Check-ins werden übersprungen.</div>
+
+          <div class="field">
+            <label class="lbl" for="likeUserInput">Wessen Check-ins? (Benutzername oder Profil-Link)</label>
+            <input type="text" id="likeUserInput" placeholder="z. B. @kumpel oder https://traewelling.de/@kumpel" autocomplete="off" autocapitalize="off" />
+          </div>
+
+          <div class="field">
+            <label class="lbl" for="likeMode">Zeitraum</label>
+            <select id="likeMode">
+              <option value="range" selected>Von Tag – bis Tag</option>
+              <option value="month">Ganzer Monat</option>
+              <option value="year">Ganzes Jahr</option>
+            </select>
+          </div>
+          <div class="field row-2" id="likeWrapRange">
+            <div><label class="lbl" for="likeFrom">Von</label><input type="date" id="likeFrom" /></div>
+            <div><label class="lbl" for="likeTo">Bis</label><input type="date" id="likeTo" /></div>
+          </div>
+          <div class="field" id="likeWrapMonth" style="display:none;">
+            <label class="lbl" for="likeMonth">Monat</label>
+            <input type="month" id="likeMonth" />
+          </div>
+          <div class="field" id="likeWrapYear" style="display:none;">
+            <label class="lbl" for="likeYear">Jahr</label>
+            <input type="number" id="likeYear" min="2019" max="2100" step="1" />
+          </div>
+
+          <div class="field">
+            <label class="lbl" for="likeTokenInput">Dein Träwelling-Token (Pflicht)</label>
+            <input type="password" id="likeTokenInput" placeholder="Token hier einfügen" autocomplete="off" />
+            <div class="hint">Geliked wird mit deinem Account. Der Token braucht die Berechtigung „Likes erstellen“ (write-likes). Er ist derselbe wie unter „Suchen → Erweitert“ und bleibt nur in diesem Browser.</div>
+          </div>
+
+          <div class="row-2">
+            <div class="field">
+              <label class="lbl" for="likeDelay">Pause zwischen zwei Likes (Sekunden)</label>
+              <input type="number" id="likeDelay" value="2" min="1" max="30" step="0.5" />
+            </div>
+            <div class="field" style="display:flex; align-items:flex-end;">
+              <label class="check" style="margin:0 0 10px;"><input type="checkbox" id="likeDryRun" /><span>Nur Probelauf (zählen, nichts liken)</span></label>
+            </div>
+          </div>
+
+          <button type="button" class="btn btn-primary tool-btn" id="likeBtn">♥ Check-ins liken</button>
+          <button type="button" class="btn btn-light" id="likeStopBtn" style="display:none; width:100%; margin-top:8px;">Abbrechen</button>
+        </div>
+      </div>
+    </div><!-- /tabLike -->
 
     <div class="error" id="errorBox"></div>
 
@@ -744,6 +810,7 @@
     var lastReq = 0;
 
     var preferred = null;   // Name des Wegs, der zuletzt funktioniert hat
+    var authOnlyMode = false;
 
     async function fetchJson(url, opts) {
       opts = opts || {};
@@ -753,12 +820,15 @@
       if (opts.auth && token) authHeaders["Authorization"] = /^Bearer /i.test(token) ? token : "Bearer " + token;
 
       var attempts = [];
-      if (mode !== "proxy") {
+      if (authOnlyMode) {
+        // Like-Modus: nur direkt und mit Token – sonst stimmt "schon geliked" nicht und der Token ginge an Dritte
+        attempts.push({ name: "direkt (mit Token)", url: url, headers: authHeaders, direct: true });
+      } else if (mode !== "proxy") {
         attempts.push({ name: "direkt", url: url, headers: authHeaders, direct: true });
         // Ohne Token-Header gibt es keinen CORS-Preflight – klappt oft, wenn die Variante mit Token blockiert wird
         if (authHeaders.Authorization) attempts.push({ name: "direkt ohne Token", url: url, headers: { "Accept": "application/json" }, direct: true });
       }
-      if (mode !== "direct") {
+      if (mode !== "direct" && !authOnlyMode) {
         attempts.push({ name: "corsproxy.io", url: "https://corsproxy.io/?" + encodeURIComponent(url), headers: {} });
         attempts.push({ name: "codetabs", url: "https://api.codetabs.com/v1/proxy/?quest=" + encodeURIComponent(url), headers: {} });
         attempts.push({ name: "allorigins", url: "https://api.allorigins.win/raw?url=" + encodeURIComponent(url), headers: {} });
@@ -1011,6 +1081,8 @@
         url: BASE + "/status/" + s.id,
         body: s.body || "",
         likes: s.likes || 0,
+        liked: !!s.liked,
+        isLikable: s.isLikable !== false,
         visibility: s.visibility,
         business: s.business,
         createdAt: s.createdAt,
@@ -1755,6 +1827,7 @@
           "<span>" + shortDate(r.day) + "</span>" +
           (visIcon(r.visibility) ? "<span>· " + visIcon(r.visibility) + "</span>" : "") +
           (r.likes ? "<span>· ♥ " + r.likes + "</span>" : "") +
+          (r.liked ? "<span class='liked-mark'>· ♥ von dir</span>" : "") +
           "<span class='sp'>" +
             "<a class='btn btn-primary btn-sm' style='width:auto;' href='" + escapeHtml(r.url) + "' data-ext>Auf Träwelling öffnen</a>" +
             "<button type='button' class='btn btn-light btn-sm' data-act='copy'>Link kopieren</button>" +
@@ -2041,6 +2114,8 @@
       el.searchBtn.disabled = b;
       document.querySelectorAll(".tool-btn").forEach(function (x) { x.disabled = b; });
       el.stopBtn.style.display = b ? "flex" : "none";
+      var ls = document.getElementById("likeStopBtn");
+      if (ls) ls.style.display = b ? "flex" : "none";
     }
     async function runTool(title, fn) {
       if (el.searchBtn.disabled) return;
@@ -2461,6 +2536,194 @@
     $("vehicleInput").addEventListener("keydown", function (e) { if (e.key === "Enter") runTool("Fahrzeugsuche", toolVehicle); });
     $("lineCompInput").addEventListener("keydown", function (e) { if (e.key === "Enter") runTool("Linie vervollständigen", toolLine); });
 
+    /* ================= Reiter ================= */
+    document.querySelectorAll(".tab").forEach(function (t) {
+      t.addEventListener("click", function () {
+        document.querySelectorAll(".tab").forEach(function (x) { x.classList.toggle("on", x === t); });
+        ["tabSearch", "tabLike"].forEach(function (id) { $(id).style.display = id === t.getAttribute("data-tab") ? "" : "none"; });
+        el.results.innerHTML = ""; clearError();
+        el.statusCard.style.display = "none"; el.profileCard.style.display = "none";
+      });
+    });
+
+    /* ================= Auto-Like ================= */
+    var lk = {
+      user: $("likeUserInput"), mode: $("likeMode"), from: $("likeFrom"), to: $("likeTo"),
+      month: $("likeMonth"), year: $("likeYear"), token: $("likeTokenInput"), delay: $("likeDelay"),
+      dry: $("likeDryRun"), btn: $("likeBtn"), stop: $("likeStopBtn")
+    };
+    lk.from.value = el.from.value; lk.to.value = el.to.value;
+    lk.month.value = el.month.value; lk.year.value = todayIso.slice(0, 4);
+    lk.token.value = el.token.value;
+    if (load("likeUser")) lk.user.value = load("likeUser");
+    lk.token.addEventListener("input", function () { el.token.value = lk.token.value; });
+    el.token.addEventListener("input", function () { lk.token.value = el.token.value; });
+    lk.mode.addEventListener("change", function () {
+      $("likeWrapRange").style.display = lk.mode.value === "range" ? "" : "none";
+      $("likeWrapMonth").style.display = lk.mode.value === "month" ? "" : "none";
+      $("likeWrapYear").style.display = lk.mode.value === "year" ? "" : "none";
+    });
+    lk.stop.addEventListener("click", function () { aborted = true; if (abortCtl) abortCtl.abort(); log("Abbruch angefordert …"); });
+
+    function bearer() {
+      var t = el.token.value.trim();
+      return /^Bearer /i.test(t) ? t : "Bearer " + t;
+    }
+    // Einen Check-in liken. Gibt den HTTP-Status zurück (201 = geliked, 409 = war schon geliked, …)
+    async function postLike(id, delayMs) {
+      for (var attempt = 0; attempt < 5; attempt++) {
+        if (aborted) throw new Error("abgebrochen");
+        var gap = Date.now() - lastReq;
+        if (gap < delayMs) await sleep(delayMs - gap);
+        lastReq = Date.now();
+        var res;
+        try {
+          res = await fetch(BASE + "/api/v1/status/" + encodeURIComponent(id) + "/like", {
+            method: "POST", headers: { "Accept": "application/json", "Authorization": bearer() }, signal: abortCtl.signal
+          });
+        } catch (e) {
+          if (aborted) throw new Error("abgebrochen");
+          // Antwort ohne CORS-Header = meist Rate-Limit → warten und nochmal
+          log("Like " + id + ": keine Antwort (" + e.message + ") – warte 30 s …");
+          el.statusText.textContent = "Träwelling bremst – warte 30 s …";
+          await sleep(30000);
+          continue;
+        }
+        if (res.status === 429) {
+          var reset = parseFloat(res.headers.get("X-RateLimit-Reset"));
+          var wait = !reset ? 30 : (reset > 1e9 ? reset - Date.now() / 1000 : reset);
+          wait = Math.min(120, Math.max(5, Math.ceil(wait)));
+          log("Zu viele Likes hintereinander – warte " + wait + " s …");
+          el.statusText.textContent = "Träwelling bremst – warte " + wait + " s …";
+          await sleep(wait * 1000);
+          continue;
+        }
+        return res.status;
+      }
+      return 429;
+    }
+
+    async function runLike() {
+      if (el.searchBtn.disabled) return;
+      clearError();
+      var target = parseUsername(lk.user.value);
+      if (!target) { showError("Bitte den Benutzernamen eingeben, dessen Check-ins geliked werden sollen."); return; }
+      if (!el.token.value.trim()) { showError("Zum Liken brauchst du deinen Träwelling-Token (mit Berechtigung „Likes erstellen“)."); lk.token.focus(); return; }
+      var minDay, maxDay, label;
+      if (lk.mode.value === "range") {
+        if (!lk.from.value || !lk.to.value) { showError("Bitte Start- und Enddatum auswählen."); return; }
+        minDay = lk.from.value < lk.to.value ? lk.from.value : lk.to.value;
+        maxDay = lk.from.value < lk.to.value ? lk.to.value : lk.from.value;
+        label = shortDate(minDay) + (minDay !== maxDay ? " – " + shortDate(maxDay) : "");
+      } else if (lk.mode.value === "month") {
+        if (!lk.month.value) { showError("Bitte einen Monat auswählen."); return; }
+        minDay = lk.month.value + "-01"; maxDay = lastDayOfMonth(lk.month.value);
+        label = new Intl.DateTimeFormat("de-DE", { month: "long", year: "numeric", timeZone: "UTC" }).format(new Date(minDay + "T12:00:00Z"));
+      } else {
+        var y = parseInt(lk.year.value, 10);
+        if (!y) { showError("Bitte ein Jahr eingeben."); return; }
+        minDay = y + "-01-01"; maxDay = y + "-12-31"; label = "Jahr " + y;
+      }
+      store("likeUser", target); store("token", el.token.value.trim());
+      var delayMs = Math.max(1000, (parseFloat(lk.delay.value) || 2) * 1000);
+      var dry = lk.dry.checked;
+
+      aborted = false; abortCtl = new AbortController();
+      stats = { pages: 0, checked: 0, hits: 0 };
+      el.results.innerHTML = ""; el.logBox.textContent = "";
+      el.statusCard.style.display = "block"; el.progressBar.style.width = "3%";
+      updateCounts();
+      setBusy(true);
+      authOnlyMode = true;
+      var done = [], counts = { liked: 0, already: 0, notLikable: 0, failed: 0 }, failures = [];
+      try {
+        // 1. Prüfen, mit welchem Account geliked wird
+        el.statusText.textContent = "Prüfe Token …";
+        var me = null;
+        try { me = await fetchJson(BASE + "/api/v1/auth/user", { auth: true, timeout: 15000 }); } catch (e) {}
+        var myName = me && me.data && me.data.username;
+        if (!myName) throw new Error("TOKEN: Dein Token wurde nicht akzeptiert. Bitte prüfen, ob er vollständig kopiert und noch gültig ist.");
+        log("Like als @" + myName + " · Ziel: @" + target + " · " + label);
+        if (myName.toLowerCase() === target.toLowerCase()) throw new Error("TOKEN: Das ist dein eigener Account – eigene Check-ins kann man nicht liken.");
+
+        // 2. Check-ins im Zeitraum frisch und mit Token laden (damit "schon geliked" stimmt)
+        var k = target.toLowerCase(); delete pageCacheTime[k]; freshPageCache(target);
+        await loadProfile(target);
+        var rides = await collectRange(target, "range", minDay, maxDay);
+        rides.sort(function (a, b) { return new Date(depTime(a)) - new Date(depTime(b)); });
+        var todo = rides.filter(function (r) {
+          if (r.liked) { counts.already++; return false; }
+          if (!r.isLikable) { counts.notLikable++; return false; }
+          return true;
+        });
+        log(rides.length + " Check-ins im Zeitraum · " + counts.already + " schon geliked · " + counts.notLikable + " nicht likebar · " + todo.length + " zu liken");
+
+        if (!rides.length) { el.statusText.textContent = "Fertig"; sectionHead("Keine Check-ins von @" + target + " im Zeitraum " + label); return; }
+        if (dry || !todo.length) {
+          el.statusText.textContent = dry ? "Probelauf fertig" : "Fertig – nichts zu tun";
+          likeSummary(target, label, rides.length, counts, todo.length, dry);
+          if (todo.length) { sectionHead((dry ? "Würden geliked werden" : "Zu liken") + " (" + todo.length + ")"); renderGrouped(todo, true); }
+          return;
+        }
+
+        // 3. Sicherheitsabfrage
+        if (!confirm(todo.length + " Check-in" + (todo.length > 1 ? "s" : "") + " von @" + target + " (" + label + ") mit deinem Account @" + myName + " liken?\n\n" +
+          counts.already + " sind schon geliked und werden übersprungen.")) {
+          el.statusText.textContent = "Abgebrochen – nichts geliked";
+          likeSummary(target, label, rides.length, counts, todo.length, true);
+          return;
+        }
+
+        // 4. Liken
+        for (var i = 0; i < todo.length && !aborted; i++) {
+          var r = todo[i];
+          el.statusText.textContent = "Like " + (i + 1) + " / " + todo.length + " · " + shortDate(r.day) + " " + r.lineName;
+          el.progressBar.style.width = Math.round(((i + 1) / todo.length) * 100) + "%";
+          var code = await postLike(r.id, delayMs);
+          if (code === 201 || code === 200) { counts.liked++; r.liked = true; r.likes = (r.likes || 0) + 1; done.push(r); }
+          else if (code === 409) { counts.already++; }
+          else if (code === 401) { throw new Error("TOKEN: Träwelling hat den Token beim Liken abgelehnt (401)."); }
+          else if (code === 403) {
+            counts.failed++; failures.push(r);
+            if (counts.liked === 0 && counts.failed >= 3) throw new Error("TOKEN: Liken nicht erlaubt (403). Wahrscheinlich fehlt dem Token die Berechtigung „Likes erstellen“ (write-likes) – neuen Token mit dieser Berechtigung erstellen.");
+          }
+          else { counts.failed++; failures.push(r); log("Like " + r.id + ": HTTP " + code); }
+          stats.hits = counts.liked; updateCounts();
+        }
+        el.statusText.textContent = aborted ? "Abgebrochen" : "Fertig";
+        el.progressBar.style.width = "100%";
+        likeSummary(target, label, rides.length, counts, todo.length, false);
+      } catch (e) {
+        var msg = String(e.message || e);
+        log("FEHLER: " + msg);
+        el.statusText.textContent = aborted ? "Abgebrochen" : "Fehler";
+        if (!aborted) {
+          if (/^TOKEN: /.test(msg)) showError(msg.slice(7));
+          else if (/403/.test(msg)) showError("@" + target + " ist privat oder nur für Follower sichtbar. Liken geht nur, wenn dein Account dem Profil folgt.");
+          else showError("Fehler: " + msg);
+        }
+        if (counts.liked || done.length) likeSummary(target, label, 0, counts, 0, false);
+      } finally {
+        authOnlyMode = false;
+        setBusy(false);
+        lk.stop.style.display = "none";
+      }
+      if (done.length) { sectionHead("Neu geliked (" + done.length + ")"); renderGrouped(done, true); }
+      if (failures.length) { sectionHead("Nicht geklappt (" + failures.length + ")", "Diese Check-ins konnten nicht geliked werden – auf Träwelling öffnen und von Hand versuchen."); renderGrouped(failures, false); }
+    }
+    function likeSummary(target, label, total, c, todo, dry) {
+      el.results.insertAdjacentHTML("afterbegin", "<div class='card'><div class='card-body'>" +
+        "<div style='font-weight:800; margin-bottom:10px;'>@" + escapeHtml(target) + " · " + escapeHtml(label) + (dry ? " · Probelauf" : "") + "</div>" +
+        "<div class='summary'>" +
+        (dry ? "<div class='s'><div class='k'>Würden geliked</div><div class='v'>" + todo + "</div></div>"
+             : "<div class='s'><div class='k'>Neu geliked</div><div class='v' style='color:var(--primary)'>♥ " + c.liked + "</div></div>") +
+        "<div class='s'><div class='k'>Schon geliked</div><div class='v'>" + c.already + "</div></div>" +
+        "<div class='s'><div class='k'>Nicht likebar</div><div class='v'>" + c.notLikable + "</div></div>" +
+        "<div class='s'><div class='k'>" + (dry ? "Check-ins gesamt" : "Fehlgeschlagen") + "</div><div class='v'>" + (dry ? total : c.failed) + "</div></div>" +
+        "</div></div></div>");
+    }
+    lk.btn.addEventListener("click", runLike);
+
     /* ---------------- Gespeicherte Suchen ---------------- */
     var PRESET_FIELDS = ["username", "rangeMode", "from", "to", "month", "maxPages", "origin", "dest", "via", "line", "operator", "text", "delay", "tagKey", "tagValue", "compare"];
     var PRESET_CHECKS = ["tolerance", "anyDir", "chain", "firsts", "onlyFirsts"];
@@ -2555,4 +2818,4 @@
   })();
   </script>
 </body>
-</html>
+  </html>
