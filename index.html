@@ -2658,6 +2658,13 @@
         var st = cur.json.data, ck = st.checkin || {};
         var tagRes = await api("GET", "status/" + r.id + "/tags");
         var tags = (tagRes.status === 200 && tagRes.json && Array.isArray(tagRes.json.data)) ? tagRes.json.data : (st.tags || []);
+        step("Lese, wer geliked hat …");
+        var likeRes = await api("GET", "status/" + r.id + "/likes");
+        var likers = (likeRes.status === 200 && likeRes.json && Array.isArray(likeRes.json.data)) ? likeRes.json.data.filter(function (u) { return u && u.username; }) : [];
+        var me = await getMe();
+        var myName = me ? String(me.username).toLowerCase() : "";
+        var otherLikers = likers.filter(function (u) { return String(u.username).toLowerCase() !== myName; });
+        var iLiked = likers.length !== otherLikers.length;
         var base = {
           tripId: ck.tripUuid || r.tripUuid || r.tripId,
           lineName: ck.lineName || r.lineName,
@@ -2671,6 +2678,13 @@
         };
         var oldStart = { start: ck.origin && ck.origin.station ? ck.origin.station.id : r.originId, departure: ck.origin ? ck.origin.departurePlanned : r.depPlanned };
         var manualArrival = ck.manualArrival || null;
+        if (otherLikers.length && !confirm("Dieser Check-in wurde geliked von:\n" +
+            otherLikers.map(function (u) { return "@" + u.username; }).join(", ") +
+            "\n\nDiese Likes kann man nicht übertragen. Nach dem Ändern bekommst du die Liste mit Links zu den Profilen, um sie ggf. zu fragen.\n\nTrotzdem fortfahren?")) {
+          step("Abgebrochen – nichts geändert.");
+          box.querySelectorAll("button").forEach(function (b) { b.disabled = false; });
+          return;
+        }
 
         // 2. Alten Check-in löschen (sonst blockiert Träwelling den neuen wegen Überschneidung)
         step("Lösche alten Check-in …");
@@ -2708,6 +2722,10 @@
             step("Übernehme Tags (" + (i + 1) + "/" + tags.length + ") …");
             await api("POST", "status/" + newId + "/tags", { key: t.key, value: String(t.value == null ? "" : t.value), visibility: t.visibility != null ? t.visibility : 0 });
           }
+          if (iLiked) {
+            step("Setze dein eigenes Like wieder …");
+            await api("POST", "status/" + newId + "/like");
+          }
           if (manualArrival) {
             await api("PUT", "status/" + newId, { body: base.body, business: base.business, visibility: base.visibility, manualArrival: manualArrival });
           }
@@ -2718,11 +2736,24 @@
         // 5. Anzeige und gespeicherten Verlauf aktualisieren
         var nr = newStatus ? parseStatus(newStatus) : null;
         updateHistoryAfterRebook(r, nr);
+        var likersHtml = otherLikers.length
+          ? "<div class='warn-note'><b>Vorher geliked von (" + otherLikers.length + "):</b> " + otherLikers.map(function (u) {
+              return "<a href='" + BASE + "/@" + encodeURIComponent(u.username) + "' data-ext style='color:var(--primary); font-weight:700;'>@" + escapeHtml(u.username) + "</a>";
+            }).join(", ") + "<div class='hint'>Likes lassen sich nicht übertragen – Profil antippen, um die Person zu fragen." +
+            "</div><button type='button' class='btn btn-light btn-sm' data-copylikers style='margin-top:6px;'>Namen kopieren</button></div>"
+          : "";
         if (nr) {
           var nc = statusCard(nr, card.classList.contains("hit"));
           card.parentNode.replaceChild(nc, card);
+          var ob = nc.querySelector(".origin-box");
           if (!restored) toast("Einstieg geändert: ab " + nr.originName);
-          else { var ob = nc.querySelector(".origin-box"); ob.style.display = "block"; ob.innerHTML = "<span class='cancel'>" + escapeHtml(restoredMsg) + "</span>"; }
+          if (restored || likersHtml) {
+            ob.style.display = "block";
+            ob.innerHTML = (restored ? "<div class='cancel' style='margin-bottom:6px;'>" + escapeHtml(restoredMsg) + "</div>" :
+              "<div style='margin-bottom:6px;'><b>✓ Einstieg geändert</b> – ab " + escapeHtml(nr.originName) + (iLiked ? " · dein eigenes Like ist wieder gesetzt" : "") + "</div>") + likersHtml;
+            var cb = ob.querySelector("[data-copylikers]");
+            if (cb) cb.addEventListener("click", function () { copyText(otherLikers.map(function (u) { return "@" + u.username; }).join(" ")); });
+          }
         } else {
           step(restored ? restoredMsg : "Erledigt – bitte Suche neu starten, um den neuen Check-in zu sehen.");
         }

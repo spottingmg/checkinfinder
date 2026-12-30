@@ -1,7 +1,7 @@
 // Träwelling Finder – Service Worker
 // App-Dateien werden zwischengespeichert (App startet auch offline).
 // Anfragen an Träwelling, Transitous und Proxys laufen immer direkt ins Netz.
-const CACHE = "twlf-v7";
+const CACHE = "twlf-v8";
 const SHELL = ["./", "./index.html", "./manifest.webmanifest", "./icon-192.png", "./icon-512.png"];
 
 self.addEventListener("install", (e) => {
