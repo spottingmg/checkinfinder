@@ -230,6 +230,13 @@
     .tab { flex: 1; background: var(--card); border: 1px solid var(--border); color: var(--muted); border-radius: 10px; padding: 10px 8px; font-weight: 800; font-size: 14px; cursor: pointer; font-family: inherit; }
     .tab.on { background: var(--primary); border-color: var(--primary); color: #fff; }
     .liked-mark { color: var(--primary); font-weight: 800; }
+    .origin-box { border-top: 1px solid var(--border); padding: 12px 16px; display: none; font-size: 13px; background: var(--card-2); }
+    .origin-box ol { list-style: none; margin: 8px 0; padding: 0; max-height: 320px; overflow-y: auto; }
+    .origin-box li label { display: flex; gap: 8px; align-items: center; padding: 6px 4px; border-bottom: 1px solid var(--border); cursor: pointer; }
+    .origin-box li.cur label { font-weight: 800; color: var(--primary); }
+    .origin-box li label .t { margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; }
+    .origin-box input[type=radio] { accent-color: var(--primary); width: 16px; height: 16px; }
+    .warn-note { background: rgba(234,179,8,0.12); border: 1px solid rgba(234,179,8,0.45); border-radius: 8px; padding: 8px 10px; margin: 8px 0; }
     .toast { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); background: #212529; color: #fff; padding: 9px 14px; border-radius: 8px; font-size: 13px; display: none; z-index: 20; }
   </style>
 </head>
@@ -1101,6 +1108,10 @@
         points: c.points || 0,
         operator: c.operator && c.operator.name ? c.operator.name : "",
         tripId: c.hafasId || c.tripId || "",
+        tripUuid: c.tripUuid || "",
+        eventId: s.event && s.event.id ? s.event.id : null,
+        manualDepartureRaw: c.manualDeparture || null,
+        manualArrivalRaw: c.manualArrival || null,
         tripNr: c.trip,
         originName: stationName(o) || "Unbekannt",
         destName: stationName(d) || "Unbekannt",
@@ -1832,10 +1843,12 @@
             "<a class='btn btn-primary btn-sm' style='width:auto;' href='" + escapeHtml(r.url) + "' data-ext>Auf Träwelling öffnen</a>" +
             "<button type='button' class='btn btn-light btn-sm' data-act='copy'>Link kopieren</button>" +
             (r.tripId ? "<button type='button' class='btn btn-light btn-sm' data-act='stops'>Zwischenhalte</button>" : "") +
+            (r.tripId && el.token.value.trim() ? "<button type='button' class='btn btn-light btn-sm' data-act='origin'>✎ Einstieg ändern</button>" : "") +
             "<button type='button' class='btn btn-light btn-sm' data-act='raw'>{ }</button>" +
           "</span>" +
         "</div>" +
         "<div class='stops-box'></div>" +
+        "<div class='origin-box'></div>" +
         "<pre class='raw'>" + escapeHtml(JSON.stringify(r.raw || slim(r), null, 2)) + "</pre>";
 
       card.querySelector("[data-act=copy]").addEventListener("click", function () { copyText(r.url); });
@@ -1846,6 +1859,8 @@
         var pre = card.querySelector(".raw");
         pre.style.display = pre.style.display === "block" ? "none" : "block";
       });
+      var originBtn = card.querySelector("[data-act=origin]");
+      if (originBtn) originBtn.addEventListener("click", function () { toggleOriginEditor(r, card, originBtn); });
       var stopsBtn = card.querySelector("[data-act=stops]");
       if (stopsBtn) stopsBtn.addEventListener("click", function () { toggleStops(r, card.querySelector(".stops-box"), stopsBtn); });
       return card;
@@ -2536,6 +2551,197 @@
     $("vehicleInput").addEventListener("keydown", function (e) { if (e.key === "Enter") runTool("Fahrzeugsuche", toolVehicle); });
     $("lineCompInput").addEventListener("keydown", function (e) { if (e.key === "Enter") runTool("Linie vervollständigen", toolLine); });
 
+    /* ================= Einstieg ändern ================= */
+    // Träwelling kann den Einstieg eines Check-ins per API nicht ändern (nur den Ausstieg).
+    // Deshalb: alten Check-in löschen, mit neuem Einstieg neu anlegen, Text/Sichtbarkeit/Event/Tags übernehmen.
+    // Schlägt das Neuanlegen fehl, wird der alte Check-in mit dem ursprünglichen Einstieg wiederhergestellt.
+    var myAccount = null, myAccountToken = "";
+    async function getMe() {
+      var t = el.token.value.trim();
+      if (myAccount && myAccountToken === t) return myAccount;
+      var me = await fetchJson(BASE + "/api/v1/auth/user", { auth: true, timeout: 15000 });
+      myAccount = me && me.data ? me.data : null; myAccountToken = t;
+      return myAccount;
+    }
+    // Direkter API-Aufruf mit Token (POST/PUT/DELETE/GET). Gibt { status, json } zurück.
+    async function api(method, path, body) {
+      for (var attempt = 0; attempt < 4; attempt++) {
+        var gap = Date.now() - lastReq;
+        if (gap < 800) await sleep(800 - gap);
+        lastReq = Date.now();
+        var opt = { method: method, headers: { "Accept": "application/json", "Authorization": bearer() } };
+        if (body) { opt.headers["Content-Type"] = "application/json"; opt.body = JSON.stringify(body); }
+        var res;
+        try { res = await fetch(BASE + "/api/v1/" + path, opt); }
+        catch (e) { if (attempt < 3) { await sleep(10000); continue; } return { status: 0, json: null, error: e.message }; }
+        if (res.status === 429) { await sleep(15000); continue; }
+        var json = null;
+        try { json = await res.json(); } catch (e) {}
+        return { status: res.status, json: json };
+      }
+      return { status: 429, json: null };
+    }
+    function apiErr(r) {
+      if (!r) return "keine Antwort";
+      var m = r.json && (r.json.message || r.json.error || (r.json.errors && JSON.stringify(r.json.errors)));
+      if (r.status === 401) return "Token ungültig (401)";
+      if (r.status === 403) return "keine Berechtigung (403) – der Token braucht „Status erstellen/bearbeiten“ (write-statuses)";
+      if (r.status === 0) return "keine Verbindung" + (r.error ? " (" + r.error + ")" : "");
+      return "HTTP " + r.status + (m ? " – " + m : "");
+    }
+
+    async function toggleOriginEditor(r, card, btn) {
+      var box = card.querySelector(".origin-box");
+      if (box.style.display === "block") { box.style.display = "none"; return; }
+      box.style.display = "block";
+      box.innerHTML = "Lade Halte der Fahrt …";
+      btn.disabled = true;
+      try {
+        var me = await getMe();
+        if (!me) throw new Error("Token wird nicht akzeptiert.");
+        if (String(me.username).toLowerCase() !== String(r.username).toLowerCase()) {
+          box.innerHTML = "Den Einstieg kannst du nur bei deinen eigenen Check-ins ändern (Token gehört zu @" + escapeHtml(me.username) + ").";
+          return;
+        }
+        var tr = await api("GET", "trains/trip?hafasTripId=" + encodeURIComponent(r.tripId) + "&lineName=" + encodeURIComponent(r.lineName || r.number));
+        if (tr.status !== 200 || !tr.json || !tr.json.data) throw new Error("Fahrt nicht abrufbar: " + apiErr(tr));
+        var stops = tr.json.data.stopovers || [];
+        // Halte vor dem Ausstieg (Ausstieg = gleiche Station + gleiche Ankunftszeit)
+        var destIdx = -1;
+        for (var i = stops.length - 1; i >= 0; i--) {
+          var sd = stops[i];
+          if (sd.station && String(sd.station.id) === String(r.destId) && (!r.arrPlanned || !sd.arrivalPlanned || new Date(sd.arrivalPlanned).getTime() === new Date(r.arrPlanned).getTime())) { destIdx = i; break; }
+        }
+        if (destIdx === -1) for (var j = stops.length - 1; j >= 0; j--) if (stops[j].station && String(stops[j].station.id) === String(r.destId)) { destIdx = j; break; }
+        if (destIdx <= 0) throw new Error("Ausstieg im Fahrtverlauf nicht gefunden.");
+        var choices = stops.slice(0, destIdx).filter(function (x) { return x.station && x.departurePlanned && !x.cancelled; });
+        if (!choices.length) throw new Error("Keine möglichen Einstiegshalte gefunden.");
+
+        var html = "<b>Neuen Einstieg wählen</b> (Ausstieg bleibt: " + escapeHtml(r.destName) + ")<ol>";
+        choices.forEach(function (x, idx) {
+          var cur = String(x.station.id) === String(r.originId) && new Date(x.departurePlanned).getTime() === new Date(r.depPlanned).getTime();
+          html += "<li class='" + (cur ? "cur" : "") + "'><label><input type='radio' name='o" + r.id + "' value='" + idx + "'" + (cur ? " checked" : "") + " />" +
+            escapeHtml(x.station.name) + (cur ? " (aktuell)" : "") + "<span class='t'>ab " + berlinTime(x.departurePlanned) + "</span></label></li>";
+        });
+        html += "</ol><div class='warn-note'>Träwelling erlaubt das Ändern des Einstiegs nicht direkt. Der Check-in wird deshalb mit dem neuen Einstieg <b>neu angelegt</b> und der alte gelöscht. " +
+          "Text, Sichtbarkeit, Reisegrund, Event, Tags und eine manuelle Ankunftszeit werden übernommen. <b>Likes und Kommentare gehen verloren</b>, der Link zum Check-in ändert sich. Strecke und Punkte werden neu berechnet.</div>" +
+          "<button type='button' class='btn btn-primary btn-sm' style='width:auto;' data-go>Einstieg ändern</button> " +
+          "<button type='button' class='btn btn-light btn-sm' data-cancel>Abbrechen</button><div class='hint' data-msg></div>";
+        box.innerHTML = html;
+        box.querySelector("[data-cancel]").addEventListener("click", function () { box.style.display = "none"; });
+        box.querySelector("[data-go]").addEventListener("click", function () {
+          var sel = box.querySelector("input[type=radio]:checked");
+          if (!sel) return;
+          var x = choices[+sel.value];
+          if (String(x.station.id) === String(r.originId) && new Date(x.departurePlanned).getTime() === new Date(r.depPlanned).getTime()) {
+            box.querySelector("[data-msg]").textContent = "Das ist schon der aktuelle Einstieg."; return;
+          }
+          changeOrigin(r, x, card, box, tr.json.data);
+        });
+      } catch (e) {
+        box.innerHTML = "<span class='cancel'>" + escapeHtml(e.message) + "</span>";
+      } finally { btn.disabled = false; }
+    }
+
+    async function changeOrigin(r, newStop, card, box, trip) {
+      var lostLikes = r.likes ? "\n\nAchtung: " + r.likes + " Like" + (r.likes > 1 ? "s gehen" : " geht") + " dabei verloren." : "";
+      if (!confirm("Einstieg ändern?\n\n" + r.originName + " (" + berlinTime(r.depPlanned) + ")\n→ " + newStop.station.name + " (" + berlinTime(newStop.departurePlanned) + ")\n\n" +
+        "Der Check-in wird neu angelegt und der alte gelöscht." + lostLikes)) return;
+      var msg = box.querySelector("[data-msg]");
+      box.querySelectorAll("button").forEach(function (b) { b.disabled = true; });
+      function step(t) { msg.textContent = t; }
+      try {
+        // 1. Aktuellen Stand holen (inkl. privater Tags)
+        step("Lese Check-in …");
+        var cur = await api("GET", "status/" + r.id);
+        if (cur.status !== 200 || !cur.json || !cur.json.data) throw new Error("Check-in nicht lesbar: " + apiErr(cur));
+        var st = cur.json.data, ck = st.checkin || {};
+        var tagRes = await api("GET", "status/" + r.id + "/tags");
+        var tags = (tagRes.status === 200 && tagRes.json && Array.isArray(tagRes.json.data)) ? tagRes.json.data : (st.tags || []);
+        var base = {
+          tripId: ck.tripUuid || r.tripUuid || r.tripId,
+          lineName: ck.lineName || r.lineName,
+          destination: ck.destination && ck.destination.station ? ck.destination.station.id : r.destId,
+          arrival: ck.destination ? ck.destination.arrivalPlanned : r.arrPlanned,
+          body: st.body || null,
+          business: st.business,
+          visibility: st.visibility,
+          eventId: st.event && st.event.id ? st.event.id : null,
+          toot: false, chainPost: false
+        };
+        var oldStart = { start: ck.origin && ck.origin.station ? ck.origin.station.id : r.originId, departure: ck.origin ? ck.origin.departurePlanned : r.depPlanned };
+        var manualArrival = ck.manualArrival || null;
+
+        // 2. Alten Check-in löschen (sonst blockiert Träwelling den neuen wegen Überschneidung)
+        step("Lösche alten Check-in …");
+        var del = await api("DELETE", "status/" + r.id);
+        if (del.status !== 200 && del.status !== 204) throw new Error("Alter Check-in konnte nicht gelöscht werden: " + apiErr(del) + ". Es wurde nichts geändert.");
+
+        // 3. Neu anlegen mit neuem Einstieg
+        step("Lege Check-in mit neuem Einstieg an …");
+        var created = await api("POST", "trains/checkin", Object.assign({}, base, { start: newStop.station.id, departure: newStop.departurePlanned }));
+        var restored = false, restoredMsg = "";
+        if (created.status !== 201) {
+          // Wiederherstellen
+          var why = apiErr(created);
+          step("Fehler – stelle alten Check-in wieder her …");
+          var back = await api("POST", "trains/checkin", Object.assign({}, base, oldStart));
+          if (back.status !== 201) {
+            back = await api("POST", "trains/checkin", Object.assign({}, base, oldStart, { force: true }));
+          }
+          if (back.status !== 201) {
+            throw new Error("Neuer Check-in fehlgeschlagen (" + why + ") und der alte konnte nicht wiederhergestellt werden (" + apiErr(back) + "). " +
+              "Bitte auf Träwelling neu einchecken: " + r.lineName + " ab " + r.originName + " " + berlinTime(r.depPlanned) + " bis " + r.destName + ". Text: " + (base.body || "–"));
+          }
+          created = back; restored = true;
+          restoredMsg = "Neuer Einstieg ging nicht (" + why + "). Der alte Check-in wurde wiederhergestellt – mit neuem Link, Likes sind weg.";
+          step(restoredMsg);
+        }
+        var newStatus = created.json && created.json.data && created.json.data.status;
+        var newId = newStatus && newStatus.id;
+
+        // 4. Tags und manuelle Ankunft übernehmen
+        if (newId) {
+          for (var i = 0; i < tags.length; i++) {
+            var t = tags[i];
+            if (!t || !t.key) continue;
+            step("Übernehme Tags (" + (i + 1) + "/" + tags.length + ") …");
+            await api("POST", "status/" + newId + "/tags", { key: t.key, value: String(t.value == null ? "" : t.value), visibility: t.visibility != null ? t.visibility : 0 });
+          }
+          if (manualArrival) {
+            await api("PUT", "status/" + newId, { body: base.body, business: base.business, visibility: base.visibility, manualArrival: manualArrival });
+          }
+          var fresh = await api("GET", "status/" + newId);
+          if (fresh.status === 200 && fresh.json && fresh.json.data) newStatus = fresh.json.data;
+        }
+
+        // 5. Anzeige und gespeicherten Verlauf aktualisieren
+        var nr = newStatus ? parseStatus(newStatus) : null;
+        updateHistoryAfterRebook(r, nr);
+        if (nr) {
+          var nc = statusCard(nr, card.classList.contains("hit"));
+          card.parentNode.replaceChild(nc, card);
+          if (!restored) toast("Einstieg geändert: ab " + nr.originName);
+          else { var ob = nc.querySelector(".origin-box"); ob.style.display = "block"; ob.innerHTML = "<span class='cancel'>" + escapeHtml(restoredMsg) + "</span>"; }
+        } else {
+          step(restored ? restoredMsg : "Erledigt – bitte Suche neu starten, um den neuen Check-in zu sehen.");
+        }
+      } catch (e) {
+        msg.innerHTML = "<span class='cancel'>" + escapeHtml(e.message) + "</span>";
+        box.querySelectorAll("button").forEach(function (b) { b.disabled = false; });
+      }
+    }
+    function updateHistoryAfterRebook(oldR, newR) {
+      var k = String(oldR.username || "").toLowerCase();
+      delete pageCacheTime[k];
+      var h = memHist[k];
+      if (!h) return;
+      h.items = h.items.filter(function (x) { return x.id !== oldR.id; });
+      if (newR) h.items.push(newR);
+      h.items.sort(function (a, b) { return new Date(depTime(b)) - new Date(depTime(a)); });
+      histPut(oldR.username, h);
+    }
+
     /* ================= Reiter ================= */
     document.querySelectorAll(".tab").forEach(function (t) {
       t.addEventListener("click", function () {
@@ -2818,4 +3024,4 @@
   })();
   </script>
 </body>
-  </html>
+</html>
